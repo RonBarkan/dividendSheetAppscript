@@ -155,7 +155,7 @@ function updateDetailQuantity() {
   const totalsRowQuantityDelta = totalDelta / totalsRowUnitPrice;
   const updatedTotalsRowQty = roundToPrecision(totalsRowQuantity + totalsRowQuantityDelta, K_ROUNDING_PRECISION);
   Logger.log(`totalsRowQuantityDelta:${totalsRowQuantityDelta} updatedTotalsRowQty:${updatedTotalsRowQty}`);
-    sheet.getRange(K_SUMMARY_TOTALS_ROW, K_COL_QUANTITY).setValue(updatedTotalsRowQty);
+  sheet.getRange(K_SUMMARY_TOTALS_ROW, K_COL_QUANTITY).setValue(updatedTotalsRowQty);
   
   // 9. Store newQuantity in Col E of the currently selected detail row
   sheet.getRange(selectedRow, K_COL_DETAIL_QTY).setValue(newQuantity);
@@ -242,16 +242,16 @@ function retroactiveDividendUpdate() {
   
   let totalValueCol = -1;
   let unitPriceCol = -1;
+  let totalTotalValueCol = -1;
+  let totalUnitPriceCol = -1;
   
-  // Find first match (Total Value)
+  // Find sub-category columns
   for (let i = 0; i < headers.length; i++) {
     if (headers[i].toString().trim() === categoryName) {
       totalValueCol = i + 1;
       break;
     }
   }
-  
-  // Find next match (Unit Price)
   if (totalValueCol !== -1) {
     for (let i = totalValueCol; i < headers.length; i++) {
       if (headers[i].toString().trim() === categoryName) {
@@ -261,8 +261,28 @@ function retroactiveDividendUpdate() {
     }
   }
   
+  // Find global "Total" columns
+  for (let i = 0; i < headers.length; i++) {
+    if (headers[i].toString().trim() === "Total") {
+      totalTotalValueCol = i + 1;
+      break;
+    }
+  }
+  if (totalTotalValueCol !== -1) {
+    for (let i = totalTotalValueCol; i < headers.length; i++) {
+      if (headers[i].toString().trim() === "Total") {
+        totalUnitPriceCol = i + 1;
+        break;
+      }
+    }
+  }
+  
   if (totalValueCol === -1 || unitPriceCol === -1) {
     ui.alert(`Warning: Could not fully map columns for category "${categoryName}". Ensure both Total Value and Unit Price headers match this exact string.`);
+    return;
+  }
+  if (totalTotalValueCol === -1 || totalUnitPriceCol === -1) {
+    ui.alert(`Warning: Could not fully map columns for global "Total" metric. Ensure both Total Value and Unit Price headers match "Total" exactly.`);
     return;
   }
   
@@ -273,7 +293,8 @@ function retroactiveDividendUpdate() {
     return;
   }
   
-  const historyRange = historySheet.getRange(CONFIG.START_ROW, 1, (lastRow - CONFIG.START_ROW) + 1, Math.max(totalValueCol, unitPriceCol));
+  const maxColRequired = Math.max(totalValueCol, unitPriceCol, totalTotalValueCol, totalUnitPriceCol);
+  const historyRange = historySheet.getRange(CONFIG.START_ROW, 1, (lastRow - CONFIG.START_ROW) + 1, maxColRequired);
   const historyData = historyRange.getValues();
   
   let firstMatchingIndex = -1;
@@ -281,7 +302,6 @@ function retroactiveDividendUpdate() {
   for (let i = 0; i < historyData.length; i++) {
     let cellDate = historyData[i][0]; // Column A (Index 0)
     if (cellDate instanceof Date) {
-      // Normalize dates to midnight to ensure accurate comparison
       let checkDate = new Date(cellDate.getFullYear(), cellDate.getMonth(), cellDate.getDate());
       let targetDate = new Date(dividendDate.getFullYear(), dividendDate.getMonth(), dividendDate.getDate());
       
@@ -299,48 +319,81 @@ function retroactiveDividendUpdate() {
   
   // 5. Execute Mathematical Adjustments
   let unitQuantityDelta = 0;
+  let totalUnitQuantityDelta = 0;
   let firstRowUpdated = CONFIG.START_ROW + firstMatchingIndex;
   let lastRowUpdated = firstRowUpdated;
   
+  // Independent loop operational lifecycles
+  let updateCategory = true;
+  let updateTotal = true;
+  
   for (let i = firstMatchingIndex; i < historyData.length; i++) {
     let currentRowNum = CONFIG.START_ROW + i;
+    
     let totalCategoryValue = parseFloat(historyData[i][totalValueCol - 1]);
     let categoryUnitPrice = parseFloat(historyData[i][unitPriceCol - 1]);
+    let totalTotalValue = parseFloat(historyData[i][totalTotalValueCol - 1]);
+    let totalUnitPrice = parseFloat(historyData[i][totalUnitPriceCol - 1]);
     
-    // Check if the row is empty or if it falls into a $0 total value buffer zone
-    if (!historyData[i][0] || isNaN(totalCategoryValue) || isNaN(categoryUnitPrice) || totalCategoryValue === 0) {
-      if (i === firstMatchingIndex) {
-        ui.alert("Error: The initial matching historical row contains invalid data or a zero total value. Cannot process dividend math.");
+    // Initial validation check on the first row
+    if (i === firstMatchingIndex) {
+      if (!historyData[i][0] || isNaN(totalCategoryValue) || isNaN(categoryUnitPrice) || totalCategoryValue === 0 || isNaN(totalTotalValue) || isNaN(totalUnitPrice) || totalTotalValue === 0) {
+        ui.alert("Error: The initial matching historical row contains invalid data or a zero value. Cannot process dividend math.");
         return;
       }
-      continue; // Skip any unpopulated or zeroed-out edge case rows safely
     }
     
     if (i === firstMatchingIndex) {
-      // Logic for the first matching row: Calculate base metric and set frozen delta footprint
+      // Logic for the first matching row: Calculate base metrics and set frozen delta footprints
       let oldQuantity = totalCategoryValue / categoryUnitPrice;
       let newUnitPrice = (totalCategoryValue + dividendAmount) / oldQuantity;
-      
       unitQuantityDelta = dividendAmount / newUnitPrice;
-      
-      // Update cell directly on the sheet
       historySheet.getRange(currentRowNum, unitPriceCol).setValue(newUnitPrice);
+      
+      let oldTotalQuantity = totalTotalValue / totalUnitPrice;
+      let newTotalUnitPrice = (totalTotalValue + dividendAmount) / oldTotalQuantity;
+      totalUnitQuantityDelta = dividendAmount / newTotalUnitPrice;
+      historySheet.getRange(currentRowNum, totalUnitPriceCol).setValue(newTotalUnitPrice);
     } else {
-      // Logic for subsequent weeks: Shift the quantity down the line using the frozen delta
-      let currentQuantity = totalCategoryValue / categoryUnitPrice;
-      let updatedQuantity = currentQuantity - unitQuantityDelta;
+      // Subsequent rows: Handle tracking streams independently
+      if (updateCategory) {
+        if (!historyData[i][0] || isNaN(totalCategoryValue) || isNaN(categoryUnitPrice) || totalCategoryValue === 0) {
+          updateCategory = false;
+        } else {
+          let currentQuantity = totalCategoryValue / categoryUnitPrice;
+          let updatedQuantity = currentQuantity - unitQuantityDelta;
+          
+          if (currentQuantity <= 0 || updatedQuantity <= 0) {
+            updateCategory = false;
+          } else {
+            let newCategoryUnitPrice = totalCategoryValue / updatedQuantity;
+            historySheet.getRange(currentRowNum, unitPriceCol).setValue(newCategoryUnitPrice);
+          }
+        }
+      }
       
-      if (currentQuantity <= 0 || updatedQuantity <= 0) break; // Stop if the quantity drops <= 0
+      if (updateTotal) {
+        if (!historyData[i][0] || isNaN(totalTotalValue) || isNaN(totalUnitPrice) || totalTotalValue === 0) {
+          updateTotal = false;
+        } else {
+          let currentTotalQuantity = totalTotalValue / totalUnitPrice;
+          let updatedTotalQuantity = currentTotalQuantity - totalUnitQuantityDelta;
+          
+          if (currentTotalQuantity <= 0 || updatedTotalQuantity <= 0) {
+            updateTotal = false;
+          } else {
+            let newTotalUnitPrice = totalTotalValue / updatedTotalQuantity;
+            historySheet.getRange(currentRowNum, totalUnitPriceCol).setValue(newTotalUnitPrice);
+          }
+        }
+      }
       
-      let newCategoryUnitPrice = totalCategoryValue / updatedQuantity;
-      
-      // Update cell directly on the sheet
-      historySheet.getRange(currentRowNum, unitPriceCol).setValue(newCategoryUnitPrice);
+      if (!updateCategory && !updateTotal) break; // Break entirely if both tracks are completed
     }
     lastRowUpdated = currentRowNum;
   }
 
-// 5.5 Synchronize the live Investments tab with the final updated history metrics
+  // 5.5 Synchronize the live Investments tab with the final updated history metrics
   const investmentSummaryRange = activeSheet.getRange(K_SUMMARY_START_ROW, 1, (K_SUMMARY_END_ROW - K_SUMMARY_START_ROW + 1), 1);
   const investmentSummaryValues = investmentSummaryRange.getValues();
   
@@ -353,20 +406,24 @@ function retroactiveDividendUpdate() {
   }
   
   if (investmentSummaryRow !== -1) {
-    // Fetch, reduce, and update the live Unit Quantity (Col D) only.
-    // Column C contains a formula and will auto-recalculate its price using this new denominator.
+    // 1. Fetch, reduce, and update specific sub-category Unit Quantity (Col D)
     const currentLiveQty = activeSheet.getRange(investmentSummaryRow, K_COL_QUANTITY).getValue();
     const updatedLiveQty = roundToPrecision(currentLiveQty - unitQuantityDelta, K_ROUNDING_PRECISION);
     activeSheet.getRange(investmentSummaryRow, K_COL_QUANTITY).setValue(updatedLiveQty);
     
-    Logger.log(`Synchronized Investments tab row ${investmentSummaryRow} (${categoryName}): Updated Qty = ${updatedLiveQty}. Unit Price (Col C) will auto-recalculate.`);
+    // 2. Fetch, reduce, and update global Summary Totals Row Quantity (Row 11, Col D)
+    const currentTotalsLiveQty = activeSheet.getRange(K_SUMMARY_TOTALS_ROW, K_COL_QUANTITY).getValue();
+    const updatedTotalsLiveQty = roundToPrecision(currentTotalsLiveQty - totalUnitQuantityDelta, K_ROUNDING_PRECISION);
+    activeSheet.getRange(K_SUMMARY_TOTALS_ROW, K_COL_QUANTITY).setValue(updatedTotalsLiveQty);
+    
+    Logger.log(`Synchronized Investments tab row ${investmentSummaryRow} (${categoryName}): Updated Qty = ${updatedLiveQty}.`);
+    Logger.log(`Synchronized Investments tab Summary Totals Row ${K_SUMMARY_TOTALS_ROW}: Updated Total Qty = ${updatedTotalsLiveQty}.`);
   } else {
     Logger.log(`Warning: Could not find category "${categoryName}" in Investments summary table to sync metrics.`);
   }
   
   // 6. Log completion metric to AppsScript Execution logs
-  Logger.log(`Updated rows [${firstRowUpdated}, ${lastRowUpdated}] to reduce ${ticker} quantity by ${unitQuantityDelta.toFixed(4)}, due to a dividend of ${dividendAmount}, paid on ${dateInputStr}`);
+  Logger.log(`Updated rows [${firstRowUpdated}, ${lastRowUpdated}] to reduce ${ticker} quantity by ${unitQuantityDelta.toFixed(4)} and Total quantity by ${totalUnitQuantityDelta.toFixed(4)}, due to a dividend of ${dividendAmount}, paid on ${dateInputStr}`);
   
-  ui.alert(`Success!\n\nHistorical unit prices have been adjusted starting from row ${firstRowUpdated} down to row ${lastRowUpdated}.\n\nUnit Quantity Footprint Reduction: -${unitQuantityDelta.toFixed(4)} units.`);
+  ui.alert(`Success!\n\nHistorical unit prices have been adjusted starting from row ${firstRowUpdated} down to row ${lastRowUpdated}.\n\nUnit Quantity Footprint Reduction:\n- Sub-Category: -${unitQuantityDelta.toFixed(4)} units.\n- Global Portfolio Total: -${totalUnitQuantityDelta.toFixed(4)} units.`);
 }
-
