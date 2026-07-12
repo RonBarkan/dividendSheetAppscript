@@ -267,20 +267,21 @@ function batchDividendUpdate() {
       return;
     }
     if (isNaN(row[3]) || row[3] <= 0) {
-      ui.alert(`Error: row "${range.getRow() + i}" contains bad dividend amount in column D: "${row[3]}"`);
+      ui.alert(`Error: row "${range.getRow() + i}" contains a bad dividend amount in column D: "${row[3]}"`);
       return;
     }
     const category = tickerToCategory[row[1]];
     sheet.getRange(range.getRow() + i, 3).setValue(category);
     const key = category + ":" + row[0];
-    const entry = {date: row[0], category: category, amount: row[3]};
+    const entry = {date: row[0], category: category, amount: row[3], index: i};
     entries[key] = key in entries ? merge(entries[key], entry) : entry;
   }
+
   const sorted = Object.values(entries).sort((a, b) => a.date - b.date);
-  Logger.log("sorted:" + JSON.stringify(sorted));
+
   for (let i = 0; i < sorted.length; i++) {
     let result = dividendUpdateInternal(categoryInfos, sorted[i].date, sorted[i].category, sorted[i].amount);
-    sheet.getRange(range.getRow() + i, 5, 1, 2).setValues([[result.unitQuantityDelta, result.totalUnitQuantityDelta]]);
+    sheet.getRange(range.getRow() + sorted[i].index, 5, 1, 2).setValues([[result.unitQuantityDelta, result.totalUnitQuantityDelta]]);
   }
 }
 
@@ -391,20 +392,20 @@ function dividendUpdateInternal(categoryInfos, dividendDate, categoryName, divid
     let currentRowNum = K_START_ROW + i;
     
     let totalCategoryValue = parseFloat(historyData[i][categoryInfo.categoryTotalCol - 1]);
-    let K_CATEGORY_UNIT_PRICE_RANGE = parseFloat(historyData[i][categoryInfo.unitPriceCol - 1]);
+    let categoryUnitPrice = parseFloat(historyData[i][categoryInfo.unitPriceCol - 1]);
     let totalTotalValue = parseFloat(historyData[i][totalInfo.categoryTotalCol - 1]);
     let totalUnitPrice = parseFloat(historyData[i][totalInfo.unitPriceCol - 1]);
     
     // Initial validation check on the first row
     if (i === firstMatchingIndex) {
-      if (!historyData[i][0] || isNaN(totalCategoryValue) || isNaN(K_CATEGORY_UNIT_PRICE_RANGE) || totalCategoryValue === 0 || isNaN(totalTotalValue) || isNaN(totalUnitPrice) || totalTotalValue === 0) {
+      if (!historyData[i][0] || isNaN(totalCategoryValue) || isNaN(categoryUnitPrice) || totalCategoryValue === 0 || isNaN(totalTotalValue) || isNaN(totalUnitPrice) || totalTotalValue === 0) {
         throw new Error("The initial matching historical row contains invalid data or a zero value. Cannot process dividend math.");
       }
     }
     
     if (i === firstMatchingIndex) {
       // Logic for the first matching row: Calculate base metrics and set frozen delta footprints
-      let oldQuantity = totalCategoryValue / K_CATEGORY_UNIT_PRICE_RANGE;
+      let oldQuantity = totalCategoryValue / categoryUnitPrice;
       let newUnitPrice = (totalCategoryValue + dividendAmount) / oldQuantity;
       unitQuantityDelta = dividendAmount / newUnitPrice;
       historySheet.getRange(currentRowNum, categoryInfo.unitPriceCol).setValue(newUnitPrice);
@@ -416,10 +417,10 @@ function dividendUpdateInternal(categoryInfos, dividendDate, categoryName, divid
     } else {
       // Subsequent rows: Handle tracking streams independently
       if (updateCategory) {
-        if (!historyData[i][0] || isNaN(totalCategoryValue) || isNaN(K_CATEGORY_UNIT_PRICE_RANGE) || totalCategoryValue === 0) {
+        if (!historyData[i][0] || isNaN(totalCategoryValue) || isNaN(categoryUnitPrice) || totalCategoryValue === 0) {
           updateCategory = false;
         } else {
-          let currentQuantity = totalCategoryValue / K_CATEGORY_UNIT_PRICE_RANGE;
+          let currentQuantity = totalCategoryValue / categoryUnitPrice;
           let updatedQuantity = currentQuantity - unitQuantityDelta;
           
           if (currentQuantity <= 0 || updatedQuantity <= 0) {
